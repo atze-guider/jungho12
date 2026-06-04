@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🎮 무지개 벽돌깨기</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: #1a1a2e; display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 100vh; font-family: sans-serif; }
+#gameWrap { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 1rem 0; }
+#ui { display: flex; gap: 24px; align-items: center; font-size: 15px; font-weight: 500; color: #fff; }
+#gameCanvas { display: block; border-radius: 8px; background: #0a0a1a; cursor: none; }
+#canvasWrap { position: relative; display: inline-block; }
+#startScreen { position: absolute; top: 0; left: 0; width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(10,10,26,0.88); border-radius: 8px; z-index: 10; }
+#startScreen h2 { font-size: 28px; font-weight: 500; color: #fff; margin: 0 0 8px; }
+#startScreen p { font-size: 14px; color: rgba(255,255,255,0.6); margin: 0 0 20px; }
+#startBtn { padding: 12px 36px; border: none; border-radius: 8px; background: linear-gradient(135deg, #667eea, #764ba2); color: #fff; font-size: 16px; font-weight: 500; cursor: pointer; transition: transform 0.1s, opacity 0.1s; }
+#startBtn:hover { opacity: 0.85; transform: scale(1.04); }
+#startBtn:active { transform: scale(0.97); }
+.item-legend { display: flex; gap: 16px; font-size: 12px; color: rgba(255,255,255,0.6); }
+.item-legend span { display: flex; align-items: center; gap: 4px; }
+.dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div id="ui">
+    <span>🧱 점수: <b id="scoreVal">0</b></span>
+    <span id="livesDisplay">❤️❤️❤️</span>
+    <span>레벨: <b id="levelVal">1</b></span>
+  </div>
+  <div id="canvasWrap">
+    <canvas id="gameCanvas" width="560" height="420"></canvas>
+    <div id="startScreen">
+      <h2>🎮 벽돌깨기</h2>
+      <p>마우스로 막대를 조종하세요</p>
+      <button id="startBtn">게임 시작</button>
+    </div>
+  </div>
+  <div class="item-legend">
+    <span><span class="dot" style="background:#00e5ff"></span> 공 2개</span>
+    <span><span class="dot" style="background:#ffd700"></span> 번개 (행 삭제)</span>
+    <span><span class="dot" style="background:#ff69b4"></span> 막대 확장</span>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const ROWS = 6, COLS = 10;
+const BRICK_W = 50, BRICK_H = 18, BRICK_PAD = 4;
+const BRICK_OFF_X = 15, BRICK_OFF_Y = 40;
+const RAINBOW = ['#ff4444','#ff7f00','#ffd700','#44dd44','#4488ff','#9944ff','#ff44aa'];
+
+let state = 'idle';
+let score = 0, lives = 3, level = 1;
+let paddle = { x: W/2-45, y: H-30, w: 90, h: 12 };
+let balls = [], bricks = [], items = [];
+let mouseX = W/2;
+let floatingTexts = [], lightning = null;
+let animId = null;
+
+document.getElementById('startBtn').addEventListener('click', function() {
+  startGame();
+});
+
+function makeBricks() {
+  bricks = [];
+  for (let r = 0; r < ROWS; r++)
+    for (let c = 0; c < COLS; c++)
+      bricks.push({ x: BRICK_OFF_X+c*(BRICK_W+BRICK_PAD), y: BRICK_OFF_Y+r*(BRICK_H+BRICK_PAD), w: BRICK_W, h: BRICK_H, alive: true, color: RAINBOW[(r+c)%RAINBOW.length], row: r });
+}
+
+function makeBall(x, y, vx, vy) {
+  return { x: x||W/2, y: y||(H-60), vx: vx||(Math.random()>0.5?2.8:-2.8), vy: vy||(-3.5), r: 7 };
+}
+
+function startGame() {
+  document.getElementById('startScreen').style.display = 'none';
+  score = 0; lives = 3; level = 1;
+  paddle.w = 90; paddle.x = W/2-45;
+  balls = [makeBall()]; items = []; floatingTexts = []; lightning = null;
+  makeBricks();
+  state = 'playing';
+  updateUI();
+  if (animId) cancelAnimationFrame(animId);
+  animLoop();
+}
+
+function updateUI() {
+  document.getElementById('scoreVal').textContent = score;
+  document.getElementById('livesDisplay').textContent = '❤️'.repeat(Math.max(0, lives));
+  document.getElementById('levelVal').textContent = level;
+}
+
+function spawnItem(x, y) {
+  const r = Math.random();
+  let type, color, label;
+  if (r < 0.33) { type='multi'; color='#00e5ff'; label='●●'; }
+  else if (r < 0.66) { type='lightning'; color='#ffd700'; label='⚡'; }
+  else { type='expand'; color='#ff69b4'; label='↔'; }
+  items.push({ x, y, w: 24, h: 24, vy: 1.8, type, color, label, alive: true });
+}
+
+function applyItem(type) {
+  if (type === 'multi') {
+    const b = balls[0];
+    balls.push(makeBall(b.x, b.y, -b.vx*0.9, b.vy*0.9));
+    balls.push(makeBall(b.x, b.y, b.vx*0.85, -b.vy));
+    showFloat('+공 2개!', '#00e5ff');
+  } else if (type === 'lightning') {
+    let topRow = -1;
+    for (let bk of bricks) if (bk.alive && (topRow===-1||bk.row<topRow)) topRow = bk.row;
+    for (let bk of bricks) if (bk.alive && bk.row===topRow) { bk.alive=false; score+=10; }
+    triggerLightning(); showFloat('⚡ 번개!', '#ffd700'); updateUI();
+  } else {
+    paddle.w = Math.min(paddle.w+40, 180);
+    showFloat('막대 확장!', '#ff69b4');
+    setTimeout(()=>{ paddle.w = Math.max(paddle.w-40, 90); }, 8000);
+  }
+}
+
+function showFloat(msg, color) { floatingTexts.push({ msg, color, x: W/2, y: H/2-30, life: 80 }); }
+
+function triggerLightning() {
+  lightning = { life: 30, bolts: [] };
+  for (let i = 0; i < 5; i++) {
+    let pts = [], cx = Math.random()*W, cy = 0;
+    pts.push({x:cx, y:cy});
+    while (cy < H*0.7) { cx+=(Math.random()-0.5)*60; cy+=30+Math.random()*20; pts.push({x:cx,y:cy}); }
+    lightning.bolts.push(pts);
+  }
+}
+
+function rectCollide(ball, rect) {
+  const nearX = Math.max(rect.x, Math.min(ball.x, rect.x+rect.w));
+  const nearY = Math.max(rect.y, Math.min(ball.y, rect.y+rect.h));
+  const dx = ball.x-nearX, dy = ball.y-nearY;
+  if (dx*dx+dy*dy > ball.r*ball.r) return false;
+  const overX = (ball.x < rect.x+rect.w/2) ? rect.x-(ball.x+ball.r) : (rect.x+rect.w)-(ball.x-ball.r);
+  const overY = (ball.y < rect.y+rect.h/2) ? rect.y-(ball.y+ball.r) : (rect.y+rect.h)-(ball.y-ball.r);
+  if (Math.abs(overX) < Math.abs(overY)) ball.vx = -ball.vx;
+  else ball.vy = -ball.vy;
+  return true;
+}
+
+function gameOver() {
+  state = 'idle';
+  const sc = document.getElementById('startScreen');
+  sc.style.display = 'flex';
+  sc.querySelector('h2').textContent = '💀 게임 오버';
+  sc.querySelector('p').textContent = `최종 점수: ${score}점`;
+  document.getElementById('startBtn').textContent = '다시 시작';
+}
+
+function update() {
+  paddle.x = Math.max(0, Math.min(W-paddle.w, mouseX-paddle.w/2));
+  const speed = 3.5 + level*0.3;
+
+  for (let b of balls) {
+    b.x += b.vx; b.y += b.vy;
+    if (b.x-b.r < 0) { b.x=b.r; b.vx=Math.abs(b.vx); }
+    if (b.x+b.r > W) { b.x=W-b.r; b.vx=-Math.abs(b.vx); }
+    if (b.y-b.r < 0) { b.y=b.r; b.vy=Math.abs(b.vy); }
+    const mag = Math.sqrt(b.vx*b.vx+b.vy*b.vy);
+    if (mag>0) { b.vx=b.vx/mag*speed; b.vy=b.vy/mag*speed; }
+    rectCollide(b, paddle);
+    for (let bk of bricks) {
+      if (!bk.alive) continue;
+      if (rectCollide(b, bk)) {
+        bk.alive=false; score+=10; updateUI();
+        if (Math.random()<0.3) spawnItem(bk.x+bk.w/2, bk.y+bk.h);
+      }
+    }
+  }
+
+  balls = balls.filter(b => b.y-b.r < H);
+  if (balls.length===0) {
+    lives--; updateUI();
+    if (lives<=0) { gameOver(); return; }
+    balls = [makeBall()];
+  }
+
+  for (let it of items) {
+    if (!it.alive) continue;
+    it.y += it.vy;
+    if (it.x>paddle.x && it.x<paddle.x+paddle.w && it.y+it.h>paddle.y && it.y<paddle.y+paddle.h) { it.alive=false; applyItem(it.type); }
+    if (it.y>H) it.alive=false;
+  }
+  items = items.filter(i=>i.alive);
+  floatingTexts.forEach(ft=>{ ft.y-=0.8; ft.life--; });
+  floatingTexts = floatingTexts.filter(ft=>ft.life>0);
+  if (lightning) { lightning.life--; if(lightning.life<=0) lightning=null; }
+  if (bricks.every(b=>!b.alive)) { level++; updateUI(); makeBricks(); balls=[makeBall()]; items=[]; showFloat('🎉 레벨 업!','#ffee00'); }
+}
+
+function draw() {
+  ctx.clearRect(0,0,W,H);
+  ctx.fillStyle='#0a0a1a'; ctx.fillRect(0,0,W,H);
+
+  for (let bk of bricks) {
+    if (!bk.alive) continue;
+    ctx.fillStyle=bk.color;
+    ctx.beginPath(); ctx.roundRect(bk.x,bk.y,bk.w,bk.h,3); ctx.fill();
+    ctx.fillStyle='rgba(255,255,255,0.2)';
+    ctx.beginPath(); ctx.roundRect(bk.x+2,bk.y+2,bk.w-4,5,2); ctx.fill();
+  }
+
+  const grd = ctx.createLinearGradient(paddle.x,paddle.y,paddle.x+paddle.w,paddle.y);
+  grd.addColorStop(0,'#a0c4ff'); grd.addColorStop(0.5,'#ffffff'); grd.addColorStop(1,'#a0c4ff');
+  ctx.fillStyle=grd;
+  ctx.beginPath(); ctx.roundRect(paddle.x,paddle.y,paddle.w,paddle.h,6); ctx.fill();
+
+  for (let b of balls) {
+    const g = ctx.createRadialGradient(b.x-2,b.y-2,1,b.x,b.y,b.r);
+    g.addColorStop(0,'#ffffff'); g.addColorStop(0.4,'#88ddff'); g.addColorStop(1,'#2244aa');
+    ctx.fillStyle=g; ctx.beginPath(); ctx.arc(b.x,b.y,b.r,0,Math.PI*2); ctx.fill();
+  }
+
+  for (let it of items) {
+    ctx.fillStyle=it.color; ctx.beginPath(); ctx.roundRect(it.x-it.w/2,it.y,it.w,it.h,6); ctx.fill();
+    ctx.fillStyle='#000'; ctx.font='12px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(it.label, it.x, it.y+it.h/2);
+  }
+
+  if (lightning) {
+    ctx.save(); ctx.globalAlpha=lightning.life/30;
+    for (let bolt of lightning.bolts) {
+      ctx.strokeStyle='#fff700'; ctx.lineWidth=2; ctx.shadowColor='#fff700'; ctx.shadowBlur=10;
+      ctx.beginPath(); ctx.moveTo(bolt[0].x,bolt[0].y);
+      for (let p of bolt.slice(1)) ctx.lineTo(p.x,p.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  for (let ft of floatingTexts) {
+    ctx.globalAlpha=ft.life/80; ctx.fillStyle=ft.color;
+    ctx.font='500 16px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.fillText(ft.msg, ft.x, ft.y); ctx.globalAlpha=1;
+  }
+}
+
+function animLoop() {
+  if (state!=='playing') return;
+  update(); draw();
+  animId = requestAnimationFrame(animLoop);
+}
+
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  mouseX = e.clientX - rect.left;
+});
+canvas.addEventListener('touchmove', e => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  mouseX = e.touches[0].clientX - rect.left;
+}, { passive: false });
+</script>
+</body>
+</html>
